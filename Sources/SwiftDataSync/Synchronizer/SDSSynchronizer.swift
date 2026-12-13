@@ -9,14 +9,14 @@ import Network
 private let notificationCenter = NotificationCenter.default
 
 private extension NSManagedObjectContext {
-    var savedState: SDSSynchronizerSavedState {
+    func savedState(guardedBy suspensionGuard: SDSSuspensionGuard) -> SDSSynchronizerSavedState {
         if let state = try? fetch(SDSSynchronizerSavedState.fetchRequest()).first {
             return state
         }
         
         let state = SDSSynchronizerSavedState(entity: NSEntityDescription.entity(forEntityName: "SDSSynchronizerSavedState", in: self)!, insertInto: self)
         // If this fails, e.g. while another process keeps the store busy, the state is saved with the context's next save
-        try? self.save()
+        try? save(guardedBy: suspensionGuard)
         return state
     }
 }
@@ -645,7 +645,7 @@ public final class SDSSynchronizer: Sendable {
         }
         
         do {
-            try observedUpdateContext.save()
+            try observedUpdateContext.save(guardedBy: suspensionGuard)
         } catch {
             // Deletions that weren't saved aren't merged into other contexts, and are uploaded if they are made there
             mutableState.withLock { $0.deletionsBySynchronizer.subtract(newIds) }
@@ -807,6 +807,8 @@ public final class SDSSynchronizer: Sendable {
         var maximumSelectionPasses = 10
     }
     let timing: Timing
+    /// Keeps the process from being suspended while the synchronization data is saved, see `SDSSuspensionGuard`.
+    let suspensionGuard: SDSSuspensionGuard
 
     /// Makes the CloudKit container once `setup` names it. Tests make a fake one.
     private let makeCloudContainer: @Sendable (String) -> any SDSCloudContainer
@@ -886,11 +888,13 @@ public final class SDSSynchronizer: Sendable {
         viewModel: SDSSynchronizationViewModel,
         makeCloudContainer: @escaping @Sendable (String) -> any SDSCloudContainer = { SDSCloudKitContainer(identifier: $0) },
         monitorsNetwork: Bool = true,
-        timing: Timing = Timing()
+        timing: Timing = Timing(),
+        suspensionGuard: SDSSuspensionGuard = .system
     ) {
         self.viewModel = viewModel
         self.makeCloudContainer = makeCloudContainer
         self.timing = timing
+        self.suspensionGuard = suspensionGuard
 
         let container = NSPersistentContainer(
             name: "CloudKitSync",
@@ -931,7 +935,8 @@ public final class SDSSynchronizer: Sendable {
         self.context = context
         
         self.syncLease = SDSSyncLease(
-            url: container.persistentStoreDescriptions.first?.url?.deletingLastPathComponent().appendingPathComponent("CloudKitSync.lease")
+            url: container.persistentStoreDescriptions.first?.url?.deletingLastPathComponent().appendingPathComponent("CloudKitSync.lease"),
+            suspensionGuard: suspensionGuard
         )
 
         if monitorsNetwork {
@@ -1163,7 +1168,7 @@ public final class SDSSynchronizer: Sendable {
                     ((try? context.fetch(NSFetchRequest<NSManagedObject>(entityName: entityName))) ?? []).forEach(context.delete)
                 }
                 do {
-                    try context.save()
+                    try context.save(guardedBy: suspensionGuard)
                 } catch {
                     context.rollback()
                     throw error
@@ -1381,7 +1386,7 @@ public final class SDSSynchronizer: Sendable {
             
             placeholders.forEach(context.delete)
             do {
-                try context.save()
+                try context.save(guardedBy: suspensionGuard)
                 logger.log("Removed \(placeholders.count) saved placeholders")
             } catch {
                 // They are removed with the next save
@@ -1604,7 +1609,7 @@ public final class SDSSynchronizer: Sendable {
     
     func accessState<T>(_ block: (SDSSynchronizerSavedState) -> T) -> T {
         context.performAndWaitUnchecked {
-            block(context.savedState)
+            block(context.savedState(guardedBy: suspensionGuard))
         }
     }
     

@@ -52,6 +52,10 @@ public final class SDSSynchronizationViewModel {
     
     public internal(set) var updatesToSend: Int = 0
     
+    /// Called with every state that's set. Tests use it to see states that a later one replaced right away.
+    @ObservationIgnored
+    var stateWasSet: ((State) -> Void)?
+
     @ObservationIgnored
     private var syncWasRequestedWhileSavingShare = false
 
@@ -165,6 +169,7 @@ public final class SDSSynchronizationViewModel {
         logger.log("New State: \(String(describing: state), privacy: .public)")
         self.state = state
         self.lastStateChange = .now
+        stateWasSet?(state)
     }
     
     nonisolated func set(lastCompletionDate: Date) {

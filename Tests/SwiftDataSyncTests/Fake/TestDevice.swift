@@ -148,6 +148,10 @@ final class TestDevice: @unchecked Sendable {
     private(set) var synchronizer: SDSSynchronizer!
 
     var timing = SDSSynchronizer.Timing(saveSynchronizationDelay: .milliseconds(50), routineRetryInterval: 3600)
+    /// The system's by default, which only holds off suspension where processes are suspended, e.g. on iOS.
+    var suspensionGuard = SDSSuspensionGuard.system
+    /// Called on the main actor with every state of the synchronizers this device launches, from their start.
+    var stateWasSet: (@MainActor (SDSSynchronizationViewModel.State) -> Void)?
     /// Called with a new synchronizer before it's set up.
     var beforeSetup: ((SDSSynchronizer) -> Void)?
 
@@ -177,9 +181,13 @@ final class TestDevice: @unchecked Sendable {
             viewModel: SDSSynchronizationViewModel(),
             makeCloudContainer: { [cloud] _ in cloud },
             monitorsNetwork: false,
-            timing: timing
+            timing: timing,
+            suspensionGuard: suspensionGuard
         )
         self.synchronizer = synchronizer
+        if let stateWasSet {
+            await MainActor.run { synchronizer.viewModel.stateWasSet = stateWasSet }
+        }
         beforeSetup?(synchronizer)
         if stopped {
             synchronizer.stop()
@@ -205,6 +213,15 @@ final class TestDevice: @unchecked Sendable {
                 try await Task.sleep(for: .milliseconds(10))
             }
             await settle()
+        }
+    }
+
+    /// Lets the synchronization lease of a terminated synchronizer expire right away, rather than after `SDSSyncLease.duration`,
+    /// e.g. one that couldn't release it as its process was about to be suspended.
+    func expireSyncLease() throws {
+        let url = directory.appending(path: "Sync/CloudKitSync.lease")
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
         }
     }
 

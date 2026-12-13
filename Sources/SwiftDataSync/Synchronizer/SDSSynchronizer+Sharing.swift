@@ -130,7 +130,7 @@ extension SDSSynchronizer {
             let context = self.context
             try context.performAndWait {
                 CloudKitShare.updateShare(share, for: id, context: context)
-                try context.save()
+                try context.save(guardedBy: suspensionGuard)
             }
         }
     }
@@ -159,7 +159,7 @@ extension SDSSynchronizer {
                 let context = self.context
                 try context.performAndWait {
                     CloudKitShare.updateShare(nil, for: id, context: context)
-                    try context.save()
+                    try context.save(guardedBy: suspensionGuard)
                 }
             }
         }
@@ -245,7 +245,7 @@ extension SDSSynchronizer {
             for entityName in ["CloudKitUpdate", "CloudKitRemoval"] {
                 context.metadataEntries(of: entityName, withIds: ids).forEach(context.delete)
             }
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
         
         // Deletions in the observed update context are not uploaded.
@@ -262,7 +262,7 @@ extension SDSSynchronizer {
         try context.performAndWait {
             context.metadataEntries(of: "CloudKitLocalEntity", withIds: ids).forEach(context.delete)
             CloudKitShare.updateShare(nil, for: rootId, context: context)
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
     }
     
@@ -378,7 +378,7 @@ extension SDSSynchronizer {
                         self.context.perform {
                             CloudKitShare.updateShare(share, for: id.recordName, context: context)
                             do {
-                                try context.save()
+                                try context.save(guardedBy: self.suspensionGuard)
                             } catch {
                                 logger.log("Failed to store saved share: \(error.localizedDescription)")
                             }
@@ -441,7 +441,7 @@ extension SDSSynchronizer {
             if update.keysToUpload.isEmpty {
                 context.delete(update)
             }
-            try context.save()
+            try context.save(guardedBy: self.suspensionGuard)
         }
     }
 
@@ -494,7 +494,7 @@ extension SDSSynchronizer {
                 // The zone can already be known, e.g. when the share was left and accepted again, or the owner shares more.
                 // Its change token would skip records that didn't change since, so the zone is downloaded completely.
                 CloudKitZone.getZone(with: share.recordID.zoneID, context: context).changeToken = nil
-                try context.save()
+                try context.save(guardedBy: suspensionGuard)
             }
             
             // The shared database might not list the zone right away, which must not get it cleaned up

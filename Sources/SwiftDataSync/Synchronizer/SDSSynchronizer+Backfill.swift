@@ -36,7 +36,7 @@ extension SDSSynchronizer {
         // The objects that have records, by the URI of their IDs, and the ones whose deletions weren't uploaded yet
         let (trackedLocalIds, removedIds): (Set<String>, Set<String>) = try context.performAndWait {
             // Pending changes are saved first, as the fetches only read the store
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
             let request = NSFetchRequest<NSDictionary>(entityName: "CloudKitLocalEntity")
             request.resultType = .dictionaryResultType
             request.propertiesToFetch = ["localId", "id"]
@@ -136,7 +136,7 @@ extension SDSSynchronizer {
                     } else {
                         storeUpdates(changes, backfilled: true)
                     }
-                    try context.save()
+                    try context.save(guardedBy: suspensionGuard)
                     context.refreshAllObjects()
                 }
             }
@@ -188,7 +188,7 @@ extension SDSSynchronizer {
             for zone in try CloudKitZone.getAll() {
                 zone.changeToken = nil
             }
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
             return forgotten
         }
         if forgotten > 0 {
@@ -246,7 +246,7 @@ extension SDSSynchronizer {
             for entityName in ["CloudKitUpdate", "CloudKitRemoval"] {
                 context.metadataEntries(of: entityName, withIds: deletedIds.filter { !createdAgain.contains($0) }).forEach(context.delete)
             }
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
         logger.log("Repaired an interrupted save of a download, removing the records of \(goneIds.count) objects that weren't saved or were deleted")
         updateFileState { $0.interruptedPageSave = nil }
@@ -341,7 +341,7 @@ extension SDSSynchronizer {
                 count += changes.count
                 try context.performAndWait {
                     storeUpdates(changes, onlyPrivate: true)
-                    try context.save()
+                    try context.save(guardedBy: suspensionGuard)
                 }
             }
         }

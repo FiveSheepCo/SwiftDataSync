@@ -19,12 +19,14 @@ final class SDSSyncLease: @unchecked Sendable {
     static let duration: TimeInterval = 30
     
     private let url: URL?
+    private let suspensionGuard: SDSSuspensionGuard
     private let ownerId = UUID().uuidString
     private let heartbeatLock = NSLock()
     private var heartbeat: Task<Void, Never>?
     
-    init(url: URL?) {
+    init(url: URL?, suspensionGuard: SDSSuspensionGuard = .system) {
         self.url = url
+        self.suspensionGuard = suspensionGuard
     }
     
     /// Acquires the lease if no other process holds it and keeps renewing it until it is released.
@@ -86,34 +88,17 @@ final class SDSSyncLease: @unchecked Sendable {
     /// Replaces the lease with the result of `update` while the lease file is locked and returns whether this process holds the lease afterwards.
     ///
     /// The file is only locked while the system has promised not to suspend the process, as a process that is suspended while
-    /// it holds a file lock in a shared container gets terminated (0xdead10cc). When the process is about to be suspended, the
-    /// lease is left alone: it expires on its own if this process held it.
+    /// it holds a file lock in a shared container gets terminated (0xdead10cc), see `SDSSuspensionGuard`. When the process is
+    /// about to be suspended, the lease is left alone: it expires on its own if this process held it.
     private func updateLease(_ update: @escaping @Sendable (Lease?) -> Lease?) -> UpdateResult {
         guard let url else { return .held }
-        
-        #if os(macOS)
-        // Processes on macOS aren't suspended like this, and performExpiringActivity isn't available
-        return updateLockedLease(at: url, update) ? .held : .notHeld
-        #else
-        let activity = ExpiringActivity()
-        let semaphore = DispatchSemaphore(value: 0)
-        ProcessInfo.processInfo.performExpiringActivity(withReason: "Updating the synchronization lease") { [self] expired in
-            // The block is called again with `expired` once the time runs out, while the first call may still be running
-            guard activity.start() else { return }
-            if expired {
-                activity.result = .skipped
-            } else {
-                activity.result = updateLockedLease(at: url, update) ? .held : .notHeld
+        do {
+            return try suspensionGuard.run("updating the synchronization lease") {
+                updateLockedLease(at: url, update) ? .held : .notHeld
             }
-            semaphore.signal()
+        } catch {
+            return .skipped
         }
-        semaphore.wait()
-        if activity.result == .skipped {
-            Logger(subsystem: Bundle.main.bundleIdentifier ?? "SwiftDataSync", category: "SDSSyncLease")
-                .log("Skipped updating the synchronization lease, as the process is about to be suspended")
-        }
-        return activity.result
-        #endif
     }
     
     private func updateLockedLease(at url: URL, _ update: (Lease?) -> Lease?) -> Bool {
@@ -145,21 +130,3 @@ final class SDSSyncLease: @unchecked Sendable {
         return updatedLease?.ownerId == ownerId
     }
 }
-
-#if !os(macOS)
-/// The state of one `performExpiringActivity` call, whose block can be called twice.
-private final class ExpiringActivity: @unchecked Sendable {
-    private let lock = NSLock()
-    private var hasStarted = false
-    /// Written by the block before it signals the waiting caller, which reads it afterwards.
-    fileprivate var result = SDSSyncLease.UpdateResult.skipped
-    
-    /// Returns whether this is the first call of the block.
-    func start() -> Bool {
-        lock.withLock {
-            defer { hasStarted = true }
-            return !hasStarted
-        }
-    }
-}
-#endif

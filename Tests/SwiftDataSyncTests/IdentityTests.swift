@@ -21,15 +21,10 @@ final class IdentityModel {
     }
 }
 
-/// The synchronization data's model, loaded once: several models claiming the same classes would confuse Core Data.
-/// It isn't changed after it's made.
-nonisolated(unsafe) private let syncDataModel: NSManagedObjectModel = {
-    let model = NSManagedObjectModel.mergedModel(from: [.module])!
-    for entity in model.entities {
-        entity.managedObjectClassName = "SwiftDataSync.\(entity.name!)"
-    }
-    return model
-}()
+/// The synchronization data's model, the synchronizer's: several models claiming the same classes would confuse Core Data.
+/// Loading it again isn't possible either, as Core Data can give back the same model, which can't be changed once it's used,
+/// e.g. on iOS.
+private var syncDataModel: NSManagedObjectModel { SDSSynchronizer.syncDataModel }
 
 /// Entities with an identity name their records after it, so models that several devices create for the same thing share
 /// one record. Everything but CloudKit itself is checked here: naming, finding local models for downloaded records, giving

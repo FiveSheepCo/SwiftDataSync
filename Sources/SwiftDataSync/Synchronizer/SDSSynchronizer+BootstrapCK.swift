@@ -82,7 +82,7 @@ extension SDSSynchronizer {
             logger.log("Logged in to iCloud")
             setState(\.userId, value: userRecordID)
             try context.performAndWait {
-                try context.save()
+                try context.save(guardedBy: suspensionGuard)
             }
             
             confirmAccount(ifUnchangedSince: accountChangeCount)
@@ -132,7 +132,7 @@ extension SDSSynchronizer {
                 state.didCreatePrivateSubscription = false
                 state.didCreateSharedSubscription = false
             }
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
 
         withAcceptedShareZones { $0 = [:] }
@@ -204,7 +204,7 @@ extension SDSSynchronizer {
                 }
             }
             do {
-                try context.save()
+                try context.save(guardedBy: suspensionGuard)
             } catch {
                 logger.error("Failed to save after the zone was gone: \(error.localizedDescription)")
             }
@@ -373,6 +373,14 @@ extension SDSSynchronizer {
             await set(state: .idle)
             retryAfterSyncLease()
         }
+        catch is SDSSuspensionGuard.SuspendingError {
+            // Not an error: what wasn't saved is synchronized again later. Not right away, as the process is suspended
+            // meanwhile, or stays about to be, which would skip the saves of every synchronization started now.
+            logger.log("Skipped saving, as the process is about to be suspended, retrying later")
+            await set(state: .idle)
+            await setRoutineTimer(onlyAfterError: false)
+            return
+        }
         catch is StoppedError {
             logger.log("Synchronizing was stopped")
             // `.stopped`, unless `start()` was called meanwhile
@@ -428,7 +436,8 @@ extension SDSSynchronizer {
     /// or CloudKit asks to wait.
     static func allowsUploading(after error: Error) -> Bool {
         switch error {
-        case is StoppedError, is AccountChangedError, is PrivateZoneMissingError, is SDSSyncLease.UnavailableError, is AccountUnavailableError:
+        case is StoppedError, is AccountChangedError, is PrivateZoneMissingError, is SDSSyncLease.UnavailableError, is AccountUnavailableError,
+            is SDSSuspensionGuard.SuspendingError:
             return false
         default:
             return !isNotAuthenticated(error) && (errorWithLongestRetryDelay(in: error) as? CKError)?.retryAfterSeconds == nil

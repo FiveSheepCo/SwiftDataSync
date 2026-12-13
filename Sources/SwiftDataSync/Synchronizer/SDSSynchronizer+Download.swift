@@ -156,7 +156,8 @@ extension SDSSynchronizer {
 
     /// Whether an error ends the synchronization, rather than only the download of the shared database or a catch-up.
     private static func endsSynchronization(_ error: any Error) -> Bool {
-        error is StoppedError || error is AccountChangedError || error is SDSSyncLease.UnavailableError || isNotAuthenticated(error)
+        error is StoppedError || error is AccountChangedError || error is SDSSyncLease.UnavailableError
+            || error is SDSSuspensionGuard.SuspendingError || isNotAuthenticated(error)
     }
     
     /// Registers newly shared zones, and cleans up after zones that are no longer shared with the current user.
@@ -194,7 +195,7 @@ extension SDSSynchronizer {
                     ((try? context.fetch(request)) ?? []).forEach(context.delete)
                 }
             }
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
             
             return ((try? context.fetch(CloudKitShare.fetchRequest())) ?? [])
                 .filter { entry in entry.share.map { removedZoneIds.contains($0.recordID.zoneID) } ?? false }
@@ -214,7 +215,7 @@ extension SDSSynchronizer {
             } else {
                 try context.performAndWait {
                     CloudKitShare.updateShare(nil, for: id, context: context)
-                    try context.save()
+                    try context.save(guardedBy: suspensionGuard)
                 }
             }
         }
@@ -225,7 +226,7 @@ extension SDSSynchronizer {
             for zone in try CloudKitZone.getAll() where !existingZoneIds.contains(zone.calculatedId) && !remainingShareZoneIds.contains(zone.calculatedId) {
                 context.delete(zone)
             }
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
     }
     
@@ -584,8 +585,8 @@ private final class CKDownloadHandler {
         self.downloadsSkippedRecords = !synchronizer.isAppExtension
         
         self.removalCount = synchronizer.removalCount
-        self.pendingUpdateIds = Self.ids(of: "CloudKitUpdate", in: synchronizer.context)
-        self.pendingRemovalIds = Self.ids(of: "CloudKitRemoval", in: synchronizer.context)
+        self.pendingUpdateIds = Self.ids(of: "CloudKitUpdate", in: synchronizer.context, guardedBy: synchronizer.suspensionGuard)
+        self.pendingRemovalIds = Self.ids(of: "CloudKitRemoval", in: synchronizer.context, guardedBy: synchronizer.suspensionGuard)
         
         if case .all = scope {
             let heldRecords = synchronizer.heldRecords(sharedDatabase: forSharedDatabase)
@@ -605,7 +606,7 @@ private final class CKDownloadHandler {
                 contentIndex = SDSContentIndex(
                     synchronizer: synchronizer,
                     context: synchronizer.observedUpdateContext!,
-                    trackedLocalIds: Self.localIdsOfConfirmedRecords(in: synchronizer.context),
+                    trackedLocalIds: Self.localIdsOfConfirmedRecords(in: synchronizer.context, guardedBy: synchronizer.suspensionGuard),
                     onlyCopiesOfShares: forSharedDatabase
                 )
             }
@@ -657,10 +658,11 @@ private final class CKDownloadHandler {
     /// The URIs of the objects whose records are known to exist. Objects whose records were only named here, and that were
     /// saved before, as some values are of unknown age, e.g. ones changed while every record is downloaded again, can still
     /// be copies of the records' objects, see `SDSContentIndex`. Objects created since can't.
-    private static func localIdsOfConfirmedRecords(in context: NSManagedObjectContext) -> Set<String> {
+    private static func localIdsOfConfirmedRecords(in context: NSManagedObjectContext, guardedBy suspensionGuard: SDSSuspensionGuard) -> Set<String> {
         context.performAndWait {
-            // Saved first, as dictionaries are only read from the store
-            try? context.save()
+            // Saved first, as dictionaries are only read from the store. Pending changes of the app are saved already, also
+            // while the process is about to be suspended, see `contextSaved(_:)`.
+            try? context.save(guardedBy: suspensionGuard)
             let inserts = NSFetchRequest<NSDictionary>(entityName: "CloudKitUpdate")
             inserts.resultType = .dictionaryResultType
             inserts.propertiesToFetch = ["id"]
@@ -676,10 +678,11 @@ private final class CKDownloadHandler {
         }
     }
 
-    private static func ids(of entityName: String, key: String = "id", in context: NSManagedObjectContext) -> Set<String> {
+    private static func ids(of entityName: String, key: String = "id", in context: NSManagedObjectContext, guardedBy suspensionGuard: SDSSuspensionGuard) -> Set<String> {
         context.performAndWait {
-            // Saved first, as dictionaries are only read from the store
-            try? context.save()
+            // Saved first, as dictionaries are only read from the store. Pending changes of the app are saved already, also
+            // while the process is about to be suspended, see `contextSaved(_:)`.
+            try? context.save(guardedBy: suspensionGuard)
             let request = NSFetchRequest<NSDictionary>(entityName: entityName)
             request.resultType = .dictionaryResultType
             request.propertiesToFetch = [key]
@@ -692,7 +695,7 @@ private final class CKDownloadHandler {
         // E.g. a record that this download replaced with another one of the same identity
         if synchronizer.removalCount != removalCount {
             removalCount = synchronizer.removalCount
-            pendingRemovalIds = Self.ids(of: "CloudKitRemoval", in: synchronizer.context)
+            pendingRemovalIds = Self.ids(of: "CloudKitRemoval", in: synchronizer.context, guardedBy: synchronizer.suspensionGuard)
         }
         guard pendingUpdateIds.contains(id) || pendingRemovalIds.contains(id) || synchronizer.hasPendingDeletions else { return .init() }
         return synchronizer.pendingLocalChange(of: id)
@@ -1475,7 +1478,7 @@ private final class CKDownloadHandler {
                             synchronizer.setState(\.changeToken, value: nil)
                         }
                     }
-                    try syncContext.save()
+                    try syncContext.save(guardedBy: synchronizer.suspensionGuard)
                 }
             } catch {
                 synchronizer.logger.log("Sync Context save error: \(error)")
@@ -1556,7 +1559,10 @@ private final class CKDownloadHandler {
             // can change the objects. Otherwise a change could find no record id for an object, and give it a second one.
             let permanentIdError: (any Error)? = observedContext.performAndWait {
                 do {
-                    try observedContext.obtainPermanentIDs(for: Array(observedContext.insertedObjects))
+                    // Writes to the store, like a save
+                    try synchronizer.suspensionGuard.run("getting permanent IDs for downloaded objects") {
+                        try observedContext.obtainPermanentIDs(for: Array(observedContext.insertedObjects))
+                    }
                     return nil
                 } catch {
                     return error
@@ -1586,7 +1592,7 @@ private final class CKDownloadHandler {
                 synchronizer.updateFileState { $0.interruptedPageSave = pageSave }
                 // Before the objects, see above
                 do {
-                    try syncContext.save()
+                    try syncContext.save(guardedBy: synchronizer.suspensionGuard)
                     return nil
                 } catch {
                     return error
@@ -1732,7 +1738,7 @@ private final class CKDownloadHandler {
                     }
                 }
 
-                try syncContext.save()
+                try syncContext.save(guardedBy: synchronizer.suspensionGuard)
             }
         } catch {
             synchronizer.logger.log("Sync Context save error: \(error)")
@@ -1841,7 +1847,7 @@ private final class CKDownloadHandler {
             guard !createdLocalEntities.isEmpty else { return true }
             createdLocalEntities.forEach(syncContext.delete)
             do {
-                try syncContext.save()
+                try syncContext.save(guardedBy: synchronizer.suspensionGuard)
                 return true
             } catch {
                 synchronizer.logger.error("Failed to remove the local entities of a discarded download: \(error.localizedDescription)")

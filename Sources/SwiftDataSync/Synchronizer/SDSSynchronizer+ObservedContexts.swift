@@ -259,10 +259,12 @@ extension SDSSynchronizer {
 
         // The changes are saved right away, rather than when no synchronization runs, so they aren't lost if the app
         // is terminated while one does. Blocks run on the context's queue in order, so this saves them.
+        // Also while the process is about to be suspended: they only exist in memory, and would be lost if it was terminated
+        // while suspended, which also loses edits and deletions the store has, as only inserts are backfilled.
         let context = self.context
         context.perform {
             do {
-                try context.save()
+                try context.save(guardedBy: self.suspensionGuard, whenSuspending: .runAnyway)
             } catch {
                 // The pending changes stay in the context, so they are saved with its next save
                 self.logger.log("Failed to save pending changes: \(error.localizedDescription)")
@@ -310,7 +312,8 @@ extension SDSSynchronizer {
             let context = self.context
             context.performAndWait {
                 do {
-                    try context.save()
+                    // Pending changes, like above
+                    try context.save(guardedBy: self.suspensionGuard, whenSuspending: .runAnyway)
                 } catch {
                     // The pending changes stay in the context, so they are saved with its next save
                     self.logger.log("Failed to save pending changes: \(error.localizedDescription)")

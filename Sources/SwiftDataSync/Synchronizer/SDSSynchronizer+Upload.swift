@@ -42,13 +42,13 @@ extension SDSSynchronizer {
         } catch {
             // What was uploaded before isn't uploaded again
             context.performAndWait {
-                try? context.save()
+                try? context.save(guardedBy: suspensionGuard)
             }
             throw error
         }
 
         try context.performAndWait {
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
 
         if let changesStillPending {
@@ -805,7 +805,7 @@ extension SDSSynchronizer {
 
             // Saved right away, so what was uploaded isn't uploaded again if the app is terminated before the upload ends
             do {
-                try context.save()
+                try context.save(guardedBy: suspensionGuard)
             } catch {
                 logger.error("[Upload] Failed to save what was uploaded: \(error.localizedDescription)")
             }

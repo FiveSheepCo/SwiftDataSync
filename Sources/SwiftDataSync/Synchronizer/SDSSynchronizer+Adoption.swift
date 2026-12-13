@@ -120,7 +120,7 @@ extension SDSSynchronizer {
                 }
             }
             
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
         
         if let token = adoption.changeTokens.privateZone {
@@ -136,7 +136,7 @@ extension SDSSynchronizer {
         }
         
         try context.performAndWait {
-            try context.save()
+            try context.save(guardedBy: suspensionGuard)
         }
     }
     
